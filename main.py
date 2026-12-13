@@ -94,113 +94,7 @@ os.makedirs(TEMPLATES_DIR, exist_ok=True)
 os.makedirs(ASSETS_DIR, exist_ok=True)
 
 TOKEN_CACHE_TTL = 21600
-MONGO_URI = os.environ.get(
-    "MONGO_URI",
-    "mongodb://admin:uEcffjPXdbQvdMy6vorZOw6p@us2.bot-hosting.cloud:25460/?authSource=admin",
-)
-MONGO_DB_NAME = os.environ.get("MONGO_DB_NAME", "star_br_glory")
-
-_mongo_client = None
-_mongo_db = None
-_mongo_init_done = False
-
-
-def _get_mongo_db():
-    global _mongo_client, _mongo_db, _mongo_init_done
-    if _mongo_init_done:
-        return _mongo_db
-    _mongo_init_done = True
-    if not MONGO_URI:
-        return None
-    try:
-        from pymongo import MongoClient
-        _mongo_client = MongoClient(
-            MONGO_URI,
-            serverSelectionTimeoutMS=5000,
-            connectTimeoutMS=5000,
-            socketTimeoutMS=8000,
-            retryWrites=True,
-        )
-        _mongo_client.admin.command("ping")
-        _mongo_db = _mongo_client[MONGO_DB_NAME]
-        print(f"\033[92m[STAR OK] MongoDB Connected -> {MONGO_DB_NAME}\033[0m", flush=True)
-    except Exception as e:
-        print(f"\033[93m[STAR WARN] MongoDB unavailable (falling back to local JSON): {e}\033[0m", flush=True)
-        _mongo_db = None
-    return _mongo_db
-
-
-def _mongo_get(key: str, default=None):
-    db = _get_mongo_db()
-    if db is None:
-        return default
-    try:
-        doc = db["kv_store"].find_one({"_id": key})
-        if doc and "data" in doc:
-            return doc["data"]
-    except Exception:
-        pass
-    return default
-
-
-def _mongo_set(key: str, value: Any) -> bool:
-    db = _get_mongo_db()
-    if db is None:
-        return False
-    try:
-        db["kv_store"].update_one(
-            {"_id": key},
-            {"$set": {"data": value, "updated_at": time.time()}},
-            upsert=True,
-        )
-        return True
-    except Exception:
-        return False
-
-
-def _mongo_save_team(gid: str, data: dict) -> bool:
-    db = _get_mongo_db()
-    if db is None:
-        return False
-    try:
-        doc = dict(data)
-        doc["_id"] = str(gid)
-        db["teams"].replace_one({"_id": str(gid)}, doc, upsert=True)
-        return True
-    except Exception:
-        return False
-
-
-def _mongo_delete_team(gid: str = "", clan_id: str = "") -> int:
-    db = _get_mongo_db()
-    if db is None:
-        return 0
-    try:
-        deleted = 0
-        if gid:
-            r1 = db["teams"].delete_many({"$or": [{"_id": str(gid)}, {"group_id": str(gid)}]})
-            deleted += r1.deleted_count
-        if clan_id and not gid:
-            r2 = db["teams"].delete_many({"$or": [{"clan_id": str(clan_id)}, {"_id": str(clan_id)}]})
-            deleted += r2.deleted_count
-        return deleted
-    except Exception:
-        return 0
-
-
-def _mongo_load_all_teams() -> Optional[List[dict]]:
-    db = _get_mongo_db()
-    if db is None:
-        return None
-    try:
-        docs = []
-        for d in db["teams"].find({}):
-            d.pop("_id", None)
-            docs.append(d)
-        return docs
-    except Exception:
-        return None
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "STAR34")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "STAR")
 
 # Battle Royale Configuration (Strictly BR Mode)
 BR_MODE_ID = 1
@@ -495,16 +389,11 @@ def _load_glory() -> int:
     global _glory_memo
     if _glory_memo is not None:
         return _glory_memo
-    mval = _mongo_get("glory")
-    if isinstance(mval, dict) and "glory" in mval:
-        _glory_memo = int(mval.get("glory", 0))
-        return _glory_memo
     if os.path.exists(GLORY_FILE):
         try:
             with open(GLORY_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 _glory_memo = int(data.get("glory", 0))
-                _mongo_set("glory", {"glory": _glory_memo, "updated_at": datetime.now().isoformat()})
                 return _glory_memo
         except Exception:
             pass
@@ -514,11 +403,9 @@ def _load_glory() -> int:
 def _save_glory(n: int) -> None:
     global _glory_memo
     _glory_memo = int(n)
-    payload = {"glory": _glory_memo, "updated_at": datetime.now().isoformat()}
-    _mongo_set("glory", payload)
     try:
         with open(GLORY_FILE, "w", encoding="utf-8") as f:
-            json.dump(payload, f, separators=(",", ":"))
+            json.dump({"glory": n, "updated_at": datetime.now().isoformat()}, f, separators=(",", ":"))
     except Exception:
         pass
 
@@ -558,101 +445,75 @@ async def _get_total_match_count() -> int:
 
 # ==================== USERS & COUPONS ====================
 def load_users() -> dict:
-    admin_pwd_hash = hashlib.sha256(ADMIN_PASSWORD.encode()).hexdigest()
-    data = _mongo_get("users")
-    if not isinstance(data, dict) or not data:
-        if os.path.exists(USERS_FILE):
-            try:
-                with open(USERS_FILE, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except Exception:
-                data = None
-    if not isinstance(data, dict) or not data:
-        data = {
+    if not os.path.exists(USERS_FILE):
+        default_users = {
             "admin": {
-                "password": admin_pwd_hash,
+                "password": hashlib.sha256(ADMIN_PASSWORD.encode()).hexdigest(),
                 "is_admin": True,
                 "credits": 999999,
                 "guilds": [],
                 "created": time.time(),
             }
         }
-        save_users(data)
-        return data
-    if "admin" not in data or data.get("admin", {}).get("password") != admin_pwd_hash:
-        data["admin"] = {
-            "password": admin_pwd_hash,
-            "is_admin": True,
-            "credits": 999999,
-            "guilds": data.get("admin", {}).get("guilds", []),
-            "created": data.get("admin", {}).get("created", time.time()),
-        }
-        save_users(data)
-    return data
+        save_users(default_users)
+        return default_users
+    try:
+        with open(USERS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            # Ensure admin account is synced with ADMIN_PASSWORD ("STAR")
+            admin_pwd_hash = hashlib.sha256(ADMIN_PASSWORD.encode()).hexdigest()
+            if "admin" not in data or data.get("admin", {}).get("password") != admin_pwd_hash:
+                data["admin"] = {
+                    "password": admin_pwd_hash,
+                    "is_admin": True,
+                    "credits": 999999,
+                    "guilds": data.get("admin", {}).get("guilds", []),
+                    "created": data.get("admin", {}).get("created", time.time()),
+                }
+                save_users(data)
+            return data
+    except Exception:
+        return {}
 
 
 def save_users(users: dict):
-    _mongo_set("users", users)
-    try:
-        with open(USERS_FILE, "w", encoding="utf-8") as f:
-            json.dump(users, f, indent=2)
-    except Exception:
-        pass
+    with open(USERS_FILE, "w", encoding="utf-8") as f:
+        json.dump(users, f, indent=2)
 
 
 def load_coupons() -> dict:
-    data = _mongo_get("coupons")
-    if isinstance(data, dict):
-        return data
-    if os.path.exists(COUPONS_FILE):
-        try:
-            with open(COUPONS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                _mongo_set("coupons", data)
-                return data
-        except Exception:
-            pass
-    default_coupons = {
-        "STAR-PRO-GLORY": {"credits": 500, "created": time.time(), "used_by": None},
-        "STAR-WELCOME": {"credits": 50, "created": time.time(), "used_by": None},
-    }
-    save_coupons(default_coupons)
-    return default_coupons
+    if not os.path.exists(COUPONS_FILE):
+        default_coupons = {
+            "STAR-PRO-GLORY": {"credits": 500, "created": time.time(), "used_by": None},
+            "STAR-WELCOME": {"credits": 50, "created": time.time(), "used_by": None},
+        }
+        save_coupons(default_coupons)
+        return default_coupons
+    try:
+        with open(COUPONS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
 
 
 def save_coupons(coupons: dict):
-    _mongo_set("coupons", coupons)
-    try:
-        with open(COUPONS_FILE, "w", encoding="utf-8") as f:
-            json.dump(coupons, f, indent=2)
-    except Exception:
-        pass
+    with open(COUPONS_FILE, "w", encoding="utf-8") as f:
+        json.dump(coupons, f, indent=2)
 
 
 def load_notices() -> list:
-    data = _mongo_get("notices")
-    if isinstance(data, list):
-        return data
-    if os.path.exists(NOTICES_FILE):
-        try:
-            with open(NOTICES_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                _mongo_set("notices", data)
-                return data
-        except Exception:
-            pass
-    return []
+    if not os.path.exists(NOTICES_FILE):
+        return []
+    try:
+        with open(NOTICES_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return []
 
 
 def save_notices(notices: list):
-    _mongo_set("notices", notices)
-    try:
-        with open(NOTICES_FILE, "w", encoding="utf-8") as f:
-            json.dump(notices, f, indent=2)
-    except Exception:
-        pass
+    with open(NOTICES_FILE, "w", encoding="utf-8") as f:
+        json.dump(notices, f, indent=2)
 
 
 def _hash_password(pw: str) -> str:
@@ -704,12 +565,8 @@ def save_team_file(clan_id: str, region: str, accounts: list, group_id: Optional
         "created_at": time.time(),
         "accounts": accounts,
     }
-    _mongo_save_team(gid, data)
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except Exception:
-        pass
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
     _invalidate_teams_memo()
     return gid
 
@@ -720,29 +577,21 @@ def load_all_team_files() -> list:
     if _teams_memo is not None and (now - _teams_memo_time) < _TEAMS_MEMO_TTL:
         return [dict(t) for t in _teams_memo]
     teams = []
-    m_teams = _mongo_load_all_teams()
-    if m_teams is not None:
-        for d in m_teams:
-            accs = d.get("accounts", [])
-            if accs:
-                d["uids"] = [str(a.get("uid")) for a in accs if a.get("uid")]
-                d["account_ids"] = [str(a.get("account_id")) for a in accs if a.get("account_id")]
-                d["count"] = len(accs)
-                teams.append(d)
-    elif os.path.exists(TEAMS_DIR):
-        for f in os.listdir(TEAMS_DIR):
-            if f.startswith("group_") and f.endswith(".json"):
-                try:
-                    with open(os.path.join(TEAMS_DIR, f), "r", encoding="utf-8") as fp:
-                        d = json.load(fp)
-                        accs = d.get("accounts", [])
-                        if accs:
-                            d["uids"] = [str(a.get("uid")) for a in accs if a.get("uid")]
-                            d["account_ids"] = [str(a.get("account_id")) for a in accs if a.get("account_id")]
-                            d["count"] = len(accs)
-                            teams.append(d)
-                except Exception:
-                    pass
+    if not os.path.exists(TEAMS_DIR):
+        return teams
+    for f in os.listdir(TEAMS_DIR):
+        if f.startswith("group_") and f.endswith(".json"):
+            try:
+                with open(os.path.join(TEAMS_DIR, f), "r", encoding="utf-8") as fp:
+                    d = json.load(fp)
+                    accs = d.get("accounts", [])
+                    if accs:
+                        d["uids"] = [str(a.get("uid")) for a in accs if a.get("uid")]
+                        d["account_ids"] = [str(a.get("account_id")) for a in accs if a.get("account_id")]
+                        d["count"] = len(accs)
+                        teams.append(d)
+            except Exception:
+                pass
     _teams_memo = teams
     _teams_memo_time = now
     return [dict(t) for t in teams]
@@ -775,21 +624,13 @@ def _load_token_cache() -> dict:
     now = time.time()
     if _token_cache_memo and (now - _token_cache_memo_time) < _TOKEN_CACHE_MEMO_TTL:
         return _token_cache_memo
-    m_tc = _mongo_get("token_cache")
-    if isinstance(m_tc, dict):
-        parsed = _json_deserializer(m_tc)
-        _token_cache_memo = parsed
-        _token_cache_memo_time = now
-        return parsed
     if os.path.exists(TOKEN_CACHE_FILE):
         try:
             with open(TOKEN_CACHE_FILE, "r", encoding="utf-8") as f:
                 content = f.read().strip()
             if content:
-                raw_json = json.loads(content)
-                parsed = _json_deserializer(raw_json)
+                parsed = _json_deserializer(json.loads(content))
                 if isinstance(parsed, dict):
-                    _mongo_set("token_cache", raw_json)
                     _token_cache_memo = parsed
                     _token_cache_memo_time = now
                     return parsed
@@ -801,11 +642,9 @@ def _load_token_cache() -> dict:
 def _save_token_cache(cache: dict) -> None:
     global _token_cache_memo, _token_cache_memo_time
     try:
-        serialized_str = json.dumps(cache, separators=(",", ":"), default=_json_serializer)
-        _mongo_set("token_cache", json.loads(serialized_str))
         tmp = TOKEN_CACHE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            f.write(serialized_str)
+            json.dump(cache, f, separators=(",", ":"), default=_json_serializer)
         os.replace(tmp, TOKEN_CACHE_FILE)
         _token_cache_memo = cache
         _token_cache_memo_time = time.time()
@@ -2358,103 +2197,44 @@ def _region_accounts_file(region: str) -> str:
 def _load_region_pool(region: str) -> List[dict]:
     reg = str(region or "BD").strip().upper()
     path = _region_accounts_file(reg)
-    items = None
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict) and isinstance(data.get("accounts"), list):
-                items = data["accounts"]
-            elif isinstance(data, list):
-                items = data
-        except Exception:
-            items = None
-    if items is None:
-        m_items = _mongo_get(f"pool_{reg}")
-        if isinstance(m_items, list):
-            items = m_items
-    if not items:
+    if not os.path.exists(path):
         return []
-    out = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        uid = str(item.get("uid") or item.get("Account_uid") or "").strip()
-        pwd = str(item.get("password") or item.get("Password") or "").strip()
-        if uid and pwd:
-            norm = dict(item)
-            norm["uid"] = uid
-            norm["password"] = pwd
-            norm["region"] = str(item.get("region") or item.get("Region") or reg).upper()
-            out.append(norm)
-    return out
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("accounts"), list):
+            items = data["accounts"]
+        elif isinstance(data, list):
+            items = data
+        else:
+            return []
+        out = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            uid = str(item.get("uid") or item.get("Account_uid") or "").strip()
+            pwd = str(item.get("password") or item.get("Password") or "").strip()
+            if uid and pwd:
+                norm = dict(item)
+                norm["uid"] = uid
+                norm["password"] = pwd
+                norm["region"] = str(item.get("region") or item.get("Region") or reg).upper()
+                out.append(norm)
+        return out
+    except Exception:
+        return []
 
 
 def _save_region_pool(region: str, accounts: List[dict]) -> None:
     reg = str(region or "BD").strip().upper()
-    clean_accounts = _dedup_pool_accounts(accounts, reg)
-    _mongo_set(f"pool_{reg}", clean_accounts)
     path = _region_accounts_file(reg)
     try:
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(clean_accounts, f, indent=2, ensure_ascii=False)
+            json.dump(accounts, f, indent=2, ensure_ascii=False)
         os.replace(tmp, path)
     except Exception:
         pass
-
-
-def _dedup_pool_accounts(items: List[dict], reg: str) -> List[dict]:
-    seen = set()
-    out = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        uid = str(item.get("uid") or item.get("Account_uid") or "").strip()
-        pwd = str(item.get("password") or item.get("Password") or "").strip()
-        if not uid or not pwd or uid in seen:
-            continue
-        seen.add(uid)
-        norm = dict(item)
-        norm["uid"] = uid
-        norm["password"] = pwd
-        norm["region"] = str(item.get("region") or item.get("Region") or reg).upper()
-        out.append(norm)
-    return out
-
-
-def _sync_region_pools_on_startup() -> None:
-    """Sync all local accounts-*.json files into MongoDB on startup without duplicates."""
-    try:
-        for fname in os.listdir(CURRENT_DIR):
-            if not (fname.startswith("accounts-") and fname.endswith(".json")):
-                continue
-            reg = fname[len("accounts-"):-len(".json")].strip().upper()
-            if not reg:
-                continue
-            path = os.path.join(CURRENT_DIR, fname)
-            local_items = []
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict) and isinstance(data.get("accounts"), list):
-                    local_items = data["accounts"]
-                elif isinstance(data, list):
-                    local_items = data
-            except Exception:
-                local_items = []
-
-            mongo_items = _mongo_get(f"pool_{reg}")
-            if not isinstance(mongo_items, list):
-                mongo_items = []
-
-            # Merge local + MongoDB and deduplicate by uid
-            merged = _dedup_pool_accounts(local_items + mongo_items, reg)
-            if merged:
-                _save_region_pool(reg, merged)
-                print_success(f"[POOL SYNC] {fname} -> MongoDB pool_{reg} ({len(merged)} unique accounts)")
-    except Exception as e:
-        print_warning(f"[POOL SYNC] Startup sync error: {e}")
 
 
 def _remove_from_region_pool(region: str, uids_to_remove: List[str]) -> None:
@@ -2464,10 +2244,7 @@ def _remove_from_region_pool(region: str, uids_to_remove: List[str]) -> None:
     pool = _load_region_pool(region)
     if not pool:
         return
-    remaining = _dedup_pool_accounts(
-        [item for item in pool if str(item.get("uid") or "").strip() not in target_set],
-        region,
-    )
+    remaining = [item for item in pool if str(item.get("uid") or "").strip() not in target_set]
     if len(remaining) != len(pool):
         _save_region_pool(region, remaining)
 
@@ -3282,22 +3059,7 @@ async def api_team_delete(request):
     clan_id = str(body.get("clan_id") or "").strip()
     if not group_id and not clan_id:
         return aiohttp.web.json_response({"ok": False, "error": "group_id or clan_id required"})
-
-    _invalidate_teams_memo()
-    matched_teams = []
-    matched_paths = set()
-
-    # 1. Collect matching teams from MongoDB / active store
-    for d in load_all_team_files():
-        tgid = str(d.get("group_id") or d.get("clan_id") or "")
-        tcid = str(d.get("clan_id") or "")
-        if group_id:
-            if tgid == group_id:
-                matched_teams.append(d)
-        elif clan_id and tcid == clan_id:
-            matched_teams.append(d)
-
-    # 2. Collect matching local files in TEAMS_DIR
+    paths = []
     if os.path.exists(TEAMS_DIR):
         for fname in os.listdir(TEAMS_DIR):
             if fname.startswith("group_") and fname.endswith(".json"):
@@ -3305,69 +3067,49 @@ async def api_team_delete(request):
                 try:
                     with open(fp, "r", encoding="utf-8") as f:
                         d = json.load(f)
-                    tgid = str(d.get("group_id") or d.get("clan_id") or fname[6:-5])
+                    tgid = str(d.get("group_id") or d.get("clan_id") or "")
                     tcid = str(d.get("clan_id") or "")
                     if group_id:
                         if tgid == group_id or fname == f"group_{group_id}.json":
-                            matched_paths.add(fp)
-                            if not any(str(t.get("group_id") or "") == tgid for t in matched_teams):
-                                matched_teams.append(d)
+                            paths.append(fp)
                     elif clan_id and tcid == clan_id:
-                        matched_paths.add(fp)
-                        if not any(str(t.get("group_id") or "") == tgid for t in matched_teams):
-                            matched_teams.append(d)
-                except Exception:
-                    if group_id and fname == f"group_{group_id}.json":
-                        matched_paths.add(fp)
-
-    deleted_count = 0
-    for d in matched_teams:
-        del_gid = str(d.get("group_id") or d.get("clan_id") or group_id or "")
-        if del_gid:
-            _team_states.pop(del_gid, None)
-            try:
-                br_engine._team_states.pop(del_gid, None)
-            except Exception:
-                pass
-            local_fp = os.path.join(TEAMS_DIR, f"group_{del_gid}.json")
-            if os.path.exists(local_fp):
-                matched_paths.add(local_fp)
-        for a in d.get("accounts", []):
-            u = str(a.get("uid", ""))
-            aid = str(a.get("account_id", ""))
-            for k in {u, aid, bot_state.auth_to_game_id.get(u), bot_state.game_to_auth_id.get(aid)}:
-                if not k:
-                    continue
-                try:
-                    br_engine.cancel_matches_for_uid(k)
+                        paths.append(fp)
                 except Exception:
                     pass
-                if k in bot_state.account_workers:
+    for path in paths:
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                del_gid = str(d.get("group_id") or "")
+                if del_gid:
+                    _team_states.pop(del_gid, None)
                     try:
-                        bot_state.account_workers[k].cancel()
+                        br_engine._team_states.pop(del_gid, None)
                     except Exception:
                         pass
-                    bot_state.account_workers.pop(k, None)
-                bot_state.accounts.pop(k, None)
-        if del_gid:
-            _mongo_delete_team(gid=del_gid)
-        deleted_count += 1
-
-    # Always force-delete from MongoDB by requested group_id / clan_id too
-    m_del = _mongo_delete_team(gid=group_id, clan_id=clan_id)
-    if deleted_count == 0 and m_del > 0:
-        deleted_count = m_del
-
-    # Remove all matched local files
-    for fp in matched_paths:
-        try:
-            if os.path.exists(fp):
-                os.remove(fp)
-        except Exception:
-            pass
-
-    _invalidate_teams_memo()
-    return aiohttp.web.json_response({"ok": True, "deleted": max(deleted_count, len(matched_paths))})
+                for a in d.get("accounts", []):
+                    u = str(a.get("uid", ""))
+                    aid = str(a.get("account_id", ""))
+                    for k in {u, aid, bot_state.auth_to_game_id.get(u), bot_state.game_to_auth_id.get(aid)}:
+                        if not k:
+                            continue
+                        try:
+                            br_engine.cancel_matches_for_uid(k)
+                        except Exception:
+                            pass
+                        if k in bot_state.account_workers:
+                            try:
+                                bot_state.account_workers[k].cancel()
+                            except Exception:
+                                pass
+                            bot_state.account_workers.pop(k, None)
+                        bot_state.accounts.pop(k, None)
+                os.remove(path)
+                _invalidate_teams_memo()
+            except Exception:
+                pass
+    return aiohttp.web.json_response({"ok": True, "deleted": len(paths)})
 
 
 def _restart_team_accounts(t: dict) -> int:
@@ -3560,17 +3302,11 @@ def _load_clan_history() -> dict:
     now = time.time()
     if _clan_history_memo is not None and (now - _clan_history_memo_time) < _CLAN_HISTORY_MEMO_TTL:
         return _clan_history_memo
-    m_ch = _mongo_get("clan_history")
-    if isinstance(m_ch, dict):
-        _clan_history_memo = m_ch
-        _clan_history_memo_time = now
-        return m_ch
     if os.path.exists(CLAN_HISTORY_FILE):
         try:
             with open(CLAN_HISTORY_FILE, "r", encoding="utf-8") as f:
                 d = json.load(f)
                 if isinstance(d, dict):
-                    _mongo_set("clan_history", d)
                     _clan_history_memo = d
                     _clan_history_memo_time = now
                     return d
@@ -3583,7 +3319,6 @@ def _save_clan_history(data: dict) -> None:
     global _clan_history_memo, _clan_history_memo_time
     _clan_history_memo = data
     _clan_history_memo_time = time.time()
-    _mongo_set("clan_history", data)
     try:
         tmp = CLAN_HISTORY_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -4293,9 +4028,6 @@ async def main():
     print_info(f"Guild Dashboard  : http://localhost:{WEB_PORT}/dashboard")
     print_info(f"Live Console     : http://localhost:{WEB_PORT}/index")
     print_info(f"Admin Panel      : http://localhost:{WEB_PORT}/admin-panel")
-
-    # Auto-sync local accounts-{REGION}.json files to MongoDB (deduplicated)
-    _sync_region_pools_on_startup()
 
     # Autoload active squad files
     existing_teams = load_all_team_files()
