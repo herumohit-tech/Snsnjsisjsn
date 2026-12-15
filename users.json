@@ -1,6 +1,6 @@
 {
   "admin": {
-    "password": "21e022b6805c304025c62c62403ce23da09ef54bd5722e7c6be9da3f316c6726",
+    "password": "8b39ed188dbfe8dc4ae80567aea7e1f18d05845a2d6217492a57583316a194d6",
     "is_admin": true,
     "credits": 999999,
     "guilds": [
@@ -38,7 +38,7 @@
   "sgxcodex": {
     "password": "86ab4e60c48d6ec293461fa14df1f7b97203a142b1ee793f9e14bd6ceb7c034f",
     "is_admin": false,
-    "credits": 16,
+    "credits": 0,
     "guilds": [
       {
         "guild_id": "3047671009",
@@ -53,7 +53,7 @@
   "sgxcodexx": {
     "password": "86ab4e60c48d6ec293461fa14df1f7b97203a142b1ee793f9e14bd6ceb7c034f",
     "is_admin": false,
-    "credits": 8,
+    "credits": 0,
     "guilds": [
       {
         "guild_id": "3047671009",
@@ -78,5 +78,20 @@
       }
     ],
     "created": 1796727223.85914
+  },
+  "star67": {
+    "password": "3f168cc67ed38145b0fde4d5dc81e4d36071d52ac33b31fe9df9a802502d9101",
+    "is_admin": false,
+    "credits": 86,
+    "guilds": [
+      {
+        "guild_id": "star67",
+        "clan_id": "star67",
+        "count": 4,
+        "region": "IND",
+        "at": 1797227168.1118743
+      }
+    ],
+    "created": 1797129215.2269049
   }
 }
